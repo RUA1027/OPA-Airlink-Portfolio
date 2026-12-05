@@ -17,7 +17,7 @@ function cfg = defaultConfig()
 %   main_compare_calibration, and main_beam_steering.
 
 thisFile = mfilename("fullpath");
-repoRoot = fileparts(fileparts(thisFile)); %提取根目录路径
+repoRoot = fileparts(fileparts(fileparts(thisFile)));
 
 cfg = struct();
 
@@ -29,7 +29,7 @@ cfg.sim.numChannels = 64;
 cfg.sim.wavelengthM = 1.57e-6;
 cfg.sim.targetThetaDeg = 0;
 cfg.sim.thetaGridDeg = linspace(-20, 20, 3001);
-cfg.sim.dFilePath = fullfile(repoRoot, "一维opa远场计算", "一维opa远场计算", "d1.mat"); %读取间距数据
+cfg.sim.dFilePath = fullfile(repoRoot, "data", "d1.mat"); % Optional array-spacing calibration.
 cfg.sim.dVarName = "d"; %读取变量名d的数据
 
 cfg.sim.defaultSpacingM = 4e-6; %默认间距为4微米，未导入d1.mat时使用。
@@ -140,14 +140,14 @@ cfg.beamSteering.showFigures = true;
 cfg.beamSteering.verbose = true;
 cfg.beamSteering.exportMat = true;
 cfg.beamSteering.exportCsv = true;
-cfg.beamSteering.exportDir = fullfile(repoRoot, "beam_steering_outputs");
+cfg.beamSteering.exportDir = fullfile(repoRoot, "outputs", "beam_steering");
 
 cfg.output = struct();
 cfg.output.printSummary = true;
 cfg.output.exportMat = true;
 cfg.output.exportCsv = true;
 cfg.output.exportFigures = true;
-cfg.output.outputDir = fullfile(repoRoot, "仿真", "simulation_outputs");
+cfg.output.outputDir = fullfile(repoRoot, "outputs", "simulation");
 
 cfg.plot = struct();
 cfg.plot.showFigures = true;
