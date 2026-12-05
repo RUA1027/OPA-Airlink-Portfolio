@@ -8,6 +8,8 @@ The method treats the intensity response of a channel as a phase-shifting interf
 
 ## Results
 
+In the [seeded 64-channel MATLAB comparison](results/simulation/algorithm-summary.csv), five-point stepping reached 98.1% of the ideal target intensity in 1,280 objective evaluations. mREV reached 91.2% in 33,664 evaluations.
+
 - **Matched target and wavelength, one 64-channel hardware comparison.** Five-point phase stepping used **1,793 measurements and 303 s**. Modified rotating-element search (mREV) used **76,159 measurements and 6,070 s** over the same number of rounds. The five-point run reached **98.5%** of the mREV run's final integrated signal. The **42.5×** and **20.1×** factors describe full-run measurement and time ratios for this pair.
 - **At comparable signal.** Round-end records bound the measurement ratio to about **5–15×** at the five-point run's final signal. Both runs started from different initial controls. Repeated runs with matched starts would be needed to estimate a general speedup.
 - **Multi-target bench evaluation.** Across **55 bench runs at 52 targets** over approximately **1531–1566 nm**, the saved results gave mean spot widths of roughly **0.18° × 0.20°**.
