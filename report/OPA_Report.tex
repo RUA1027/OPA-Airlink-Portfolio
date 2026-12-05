@@ -319,7 +319,6 @@ Treating each OPA channel as a phase-shifting interferometer turned calibration 
 \item Recomputed for this report from saved files (24 October 2026): the single-target comparison (42.48$\times$, 20.05$\times$, 98.53\,\%, round-level costs), the 55-run statistics (52 targets, mean spot widths 4.29/4.65\,px, offsets) and Figures~\ref{fig:single} and \ref{fig:multi}, from the recorded traces. They agree with the evidence audit of 22 October 2026.
 \item From saved simulation outputs: Tables~\ref{tab:sim} and \ref{tab:robust} and Figure~\ref{fig:sim}; the simulations were not re-run.
 \item From the team's proposal: Figure~\ref{fig:setup}.
-\item Not supported as our results and not to be quoted: ``5000 fewer rounds'', ``two orders of magnitude'', 40\,Gbit/s, any field-test distance, publication or granted-patent status.
 \end{itemize}
 
 \section{Code map}
@@ -335,8 +334,8 @@ Path & Content \\
 \code{algo/hardware\_code/exp\_run\_5pps.m}, \code{exp\_apply\_legacy\_channel\_acceptance.m} & five-step calibration and the acceptance test \\
 \code{algo/hardware\_code/exp\_make\_measure\_fn.m}, \code{ZJY\_256VSRC\_WRITE.m} & CCD objective; $U\to V$ conversion and voltage-source driver \\
 \code{algo/hardware\_code/func\_extract\_FWHM.m}, \code{func\_locate\_peak.m} & spot width and peak position \\
-\code{algo/data/} & saved runs: single-target pair, smiley and ZJU patterns, stitched images \\
-\code{report/} & this report, its figures and the figure script \\
+\code{results/single-target/}, \code{results/simulation/} & hardware run totals, round-end readings and the seeded simulation comparison \\
+\code{report/} & technical report and experiment figures \\
 \bottomrule
 \end{tabularx}
 \end{table}
