@@ -1,0 +1,344 @@
+% OPA-Airlink project report -- compile with XeLaTeX (latexmk -xelatex OPA_Report.tex)
+\documentclass[11pt,a4paper]{article}
+\usepackage[a4paper,left=2.3cm,right=2.3cm,top=2.5cm,bottom=2.4cm,headheight=14pt]{geometry}
+\usepackage{fontspec}
+\usepackage{unicode-math}
+\setmainfont{Times New Roman}
+\setmathfont{TeX Gyre Termes Math}
+\setmonofont{Consolas}[Scale=0.86]
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,array,multirow}
+\usepackage[table]{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,shapes.geometric}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xspace}
+
+\captionsetup{font=small,labelfont=bf,labelsep=period,justification=justified}
+\captionsetup[table]{position=top,skip=4pt}
+\captionsetup[figure]{skip=5pt}
+\titleformat{\section}{\Large\normalfont}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\large\normalfont}{\thesubsection}{0.7em}{}
+\titleformat{\subsubsection}{\normalsize\normalfont\itshape}{\thesubsubsection}{0.7em}{}
+\titlespacing*{\section}{0pt}{12pt}{6pt}
+\titlespacing*{\subsection}{0pt}{9pt}{4pt}
+\titlespacing*{\subsubsection}{0pt}{7pt}{3pt}
+\setlist{itemsep=2pt,topsep=3pt,leftmargin=1.6em}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[R]{\small\itshape OPA-Airlink Project Report \textbar\ Shuangyang Wu}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\fivepps}{5PPS\xspace}
+
+\begin{document}
+
+\begin{center}
+{\LARGE\bfseries OPA-Airlink: Fast Phase Calibration of a\\[2pt] Silicon Optical Phased Array}\par\vspace{5pt}
+{\large\itshape Five-point phase stepping for closed-loop calibration: from interferometry\\ to a 64-channel chip, with simulation baselines and hardware runs}\par\vspace{8pt}
+\textbf{Shuangyang Wu}\quad Algorithm \& Control Developer, team project OPA-Airlink\par
+14th National College Student Optoelectronic Design Competition (creative track) \textbar\ February--June 2026\par
+Advisors: Prof. Deep Jariwala (University of Pennsylvania); Prof. Yao-Cheng Shi (Zhejiang University)\par
+{\small Project record, version 1.0, 24 October 2026}
+\end{center}
+\vspace{-4pt}
+\noindent\rule{\linewidth}{0.4pt}\par\vspace{-2pt}
+\noindent\textbf{Summary.} An optical phased array (OPA) steers light without moving parts by setting the phase of each emitter, but fabrication errors leave every channel with an unknown phase offset, so an uncalibrated array produces speckle instead of a beam. Calibration is closed-loop: adjust the channel controls, watch the intensity at the target, repeat. Search-based methods such as the rotating-element method (REV and its variants) need tens of thousands of measurements per target, which is too slow when each beam direction and wavelength needs its own calibration. Our team's project, OPA-Airlink, aimed at multi-beam optical links for low-altitude drones. My part was the calibration algorithm, its simulation and the control software, and I also helped build the optical testbed. I proposed treating each channel as a phase-shifting interferometer: the target intensity varies sinusoidally with that channel's phase, so five measurements at quarter-period steps give the optimal setting in closed form (the Schwider--Hariharan formula), which we call \fivepps. On a 64-channel silicon OPA, one saved hardware comparison at the same target and wavelength needed \textbf{1{,}793} measurements and \textbf{303\,s} for \fivepps against \textbf{76{,}159} and \textbf{6{,}070\,s} for a modified REV baseline, a \textbf{42$\times$} and \textbf{20$\times$} reduction, while reaching \textbf{98.5\,\%} of its final integrated intensity. Across 55 calibration runs (52 distinct targets, 1531--1566\,nm) the method converged every time with a mean spot width of 0.18$^\circ\times$0.20$^\circ$. In simulation it was more tolerant of phase-step errors and noise than a four-step method from the literature, at 25\,\% higher cost. Checking these numbers against the saved files later changed how the speed-up is stated (Section~\ref{sec:speedup}).
+\par\vspace{-2pt}\noindent\rule{\linewidth}{0.4pt}
+
+\section{Introduction}
+
+\subsection{Why calibration is the bottleneck}
+An OPA splits light from one waveguide into $N$ channels, shifts the phase of each with a heater (thermo-optic phase shifter), and emits through an array of antennas~\cite{sun2013,heck2017}. In the far field the emitted fields add like the elements of a radio phased array: with the right phase gradient they interfere constructively in one direction. Steering along the array is done with phase, and steering in the other direction with wavelength through the grating antennas. OPAs are attractive for lidar and free-space optical communication because they are solid-state, fast and can form several beams at once~\cite{poulton2019}.
+
+In practice each channel carries an unknown phase offset from waveguide width variation, heater non-uniformity and packaging stress, so the phases set by the control voltages are not the phases the light sees. Before calibration the far field is a speckle pattern. The offsets have to be measured in a closed loop by changing the controls and watching the intensity at the target. With 64 channels, several beam directions and a range of wavelengths, the number of measurements per calibration decides whether the system is usable. The team's application, multi-beam links for drones, needs many target directions and fast switching between them, so the cost of a single calibration was the problem I chose to work on.
+
+\subsection{Question}
+Can the phase of each channel be found with a small, fixed number of measurements instead of a search, and how does that compare with established methods in speed, final quality and robustness?
+
+\section{Background}
+
+\subsection{Single-channel response}
+Fix all channels except channel $k$ and change its phase by $\delta$. The on-target field is the sum of a fixed part $E_0$ from the other channels and the channel's own contribution $a_k e^{i(\phi_k+\delta)}$, so the intensity is
+\begin{equation}
+I(\delta) = |E_0|^2 + a_k^2 + 2|E_0|a_k\cos(\delta + \phi_k - \arg E_0) = A + B\cos(\delta + \varphi).
+\label{eq:sin}
+\end{equation}
+The intensity is a sinusoid in the channel's phase, with an unknown offset $A$, amplitude $B$ and phase $\varphi$. The intensity at the target is maximised when $\delta = -\varphi$, i.e.\ when the channel's field aligns with the field of all the others. This is exactly the situation of phase-shifting interferometry, where the unknown is the phase of a fringe.
+
+\subsection{Existing calibration methods}
+Search methods sweep each channel's control and keep the best value. The rotating-element electric-field-vector method~\cite{mano1982} and its modified version mREV refine a grid around the current best over several rounds; golden-section search (mREV-GSS), peak fitting (PFPD), stochastic parallel gradient descent (SPGD) and hill climbing are other options. Their cost grows with the required precision. Wang et al.~\cite{wang2024fsrev} proposed a four-step method (FS-REV) that samples each channel at four quarter-period steps and recovers the phase in closed form. Closed-form methods are cheap but depend on knowing the phase step: if the voltage that gives a $2\pi$ shift is mis-calibrated, the steps are wrong.
+
+\subsection{Five-step phase shifting}
+With five samples at steps of $\pi/2$, $I_j = A + B\cos(\varphi + (j-3)\pi/2)$ for $j = 1,\dots,5$, the Schwider--Hariharan algorithm~\cite{schwider1983,hariharan1987} gives
+\begin{equation}
+\varphi = \operatorname{atan2}\bigl(2(I_2 - I_4),\; 2I_3 - I_5 - I_1\bigr).
+\label{eq:sh}
+\end{equation}
+Its known advantage over four-step formulas is that a linear error in the step size cancels to first order~\cite{hariharan1987}. That property matters on a chip, where the period of each heater is only approximately known.
+
+\section{Research trajectory}
+Table~\ref{tab:stages} lists the stages. Dates of the hardware runs, the simulations and the code review come from the data files; the earlier dates are approximate.
+
+\begin{table}[!ht]
+\centering\small
+\caption{Stages of the work. Each row records the question, what we observed and what changed.}
+\label{tab:stages}
+\begin{tabularx}{\linewidth}{@{}p{2.2cm}X X X@{}}
+\toprule
+Stage & Question & Observation & Consequence \\
+\midrule
+1. Idea (Feb--Mar) & Can a fixed number of samples replace the search? & Each channel's response is a sinusoid (Eq.~\ref{eq:sin}); phase-shifting interferometry solves exactly this. & Adopt the five-step formula; work in the control variable $U=V^2$, in which heater phase is linear. \\
+2. Simulation & How does \fivepps compare with six baselines? & In one seeded run (64 channels, 1\,\% noise) \fivepps reached 98\,\% of the ideal intensity with 1280 evaluations; mREV reached 91\,\% with 33{,}664. & Build a common simulation API so every method sees the same initial errors and schedules. \\
+3. Robustness (May) & Is five steps better than four, and at what cost? & Over 1000 paired runs, \fivepps degraded less under phase-step error and noise, equal under quantisation; 25\,\% more evaluations. & Report the trade-off rather than a single winner. \\
+4. Hardware loop (Mar--Apr) & What does the chip need beyond the formula? & Bounds, wrap-around, flat responses, noisy single readings and drift. & Window shifting, acceptance test with a re-measured baseline, round rollback, random channel order. \\
+5. Hardware runs (18--20 Apr) & Does it work on many targets and wavelengths? & 55 runs on 52 targets converged; spot 0.18$^\circ\times$0.20$^\circ$; systematic offset along the wavelength axis. & Trace the offset to what the objective constrains. \\
+6. Checking metrics (May) and claims (Oct) & Are the metrics and claims right? & May: width and peak code fixed. October: ``5000 fewer rounds'' found inconsistent with the saved files (both methods ran four rounds). & State the comparison as measurements and time for one saved pair of runs, plus cost at equal quality. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{From a search problem to an interferometry problem}
+The baseline we started from, mREV, scans each channel's control over a grid, keeps the best value, and refines the grid in later rounds (7, 8, 10 and 12 points per refinement step in our configuration). On the chip it needed about 100 minutes for one target. Equation~\eqref{eq:sin} says that a search is wasteful: the response of one channel has only three unknowns, so three samples determine it in principle, and four or five make the estimate robust. Phase-shifting interferometry has studied exactly this estimation problem for decades. I chose the five-step version because the period of the heaters is calibrated only approximately and five steps tolerate step errors better than four.
+
+One detail made the method usable on hardware. A thermo-optic phase shift is proportional to the heater power, so it is proportional to $V^2$, not to $V$. In the voltage domain the phase steps would be unequal; in the control variable $U = V^2$ they are equal. All algorithms therefore work in $U$, and the voltage $V = \sqrt{U}$ is computed only when writing to the source. On our chip one $2\pi$ period corresponded to $\Delta U = 6.84$\,V$^2$, with $U$ limited to $[0, 16]$\,V$^2$.
+
+\subsection{Simulation first}
+Before using the chip I built a MATLAB simulation of a one-dimensional 64-channel array at 1.57\,µm with random initial phase errors and 1\,\% relative measurement noise, computing the far field over $\pm20^\circ$ and taking the intensity at the target angle as the objective. Seven methods (\fivepps, FS-REV, mREV, mREV-GSS, PFPD, SPGD and hill climbing) run through one interface, with the same initial controls, channel schedule, bounds and rounds. Optional impairments (amplitude non-uniformity, thermal and optical crosstalk, DAC quantisation and driver noise) can be switched on for ablations. Figure~\ref{fig:sim} and Table~\ref{tab:sim} show one seeded comparison: \fivepps reached 4016 of an ideal 4096 (98.1\,\%) with 1280 evaluations and the highest side-lobe suppression, while mREV reached 3736 with 33{,}664 evaluations.
+
+\begin{figure}[!ht]
+\centering
+\begin{subfigure}{0.72\linewidth}\centering\includegraphics[width=\linewidth]{figures/sim_far_field.png}\caption{far field before and after calibration}\end{subfigure}\\[4pt]
+\begin{subfigure}{0.72\linewidth}\centering\includegraphics[width=\linewidth]{figures/sim_key_metrics.png}\caption{side-lobe suppression, cost, width, pointing}\end{subfigure}
+\caption{Simulation, 64 channels, target $0^\circ$, 1\,\% noise, one seed. (a) Normalised far-field intensity (top, linear; bottom, dB): the initial speckle (black) and the calibrated beams of the six methods. (b) Side-lobe suppression, number of objective evaluations, beam width and pointing error per method.}
+\label{fig:sim}
+\end{figure}
+
+\begin{table}[!ht]
+\centering\small
+\caption{One seeded simulation run (64 channels, 1\,\% measurement noise, four rounds where applicable). Ideal coherent intensity is $64^2 = 4096$.}
+\label{tab:sim}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & Evaluations & Target intensity & \% of ideal & SMSR (dB) \\
+\midrule
+\fivepps & 1{,}280 & 4016 & 98.1 & 16.7 \\
+mREV & 33{,}664 & 3736 & 91.2 & 16.1 \\
+mREV-GSS & 2{,}224 & 3563 & 87.0 & 15.7 \\
+Hill climbing & 5{,}120 & 3722 & 90.9 & 14.8 \\
+PFPD & 2{,}560 & 3493 & 85.3 & 13.2 \\
+SPGD & 3{,}472 & 2818 & 68.8 & 15.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Five steps or four?}
+FS-REV from Wang et al.\ was the closest competitor, because it is also closed-form and costs four samples per channel instead of five. I implemented it following the paper's convention (samples at $u_0 + [0,1,2,3]\cdot u_{2\pi}/4$, phase from $\operatorname{atan2}(I_2-I_4, I_1-I_3)$) and wrote a regression test for that convention, so that the comparison was against the published method and not an improved variant. A paired robustness study then ran both methods from the same random initial state, 20 times for each of 25 conditions (1000 runs in total), with errors in the phase step of up to $\pm10$\,\%, measurement noise up to 2\,\% and 8- to 12-bit quantisation. In the step-error conditions the algorithms used the nominal period while the simulated chip used the perturbed one. Table~\ref{tab:robust} gives the main results.
+
+\begin{table}[!ht]
+\centering\small
+\caption{\fivepps against FS-REV, 20 paired repeats per condition. Degradation is the mean loss of target intensity relative to the ideal 4096; success means reaching at least 95\,\% of the weaker ideal-condition mean.}
+\label{tab:robust}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Condition & \multicolumn{2}{c}{Degradation (\%)} & \multicolumn{2}{c}{Success rate} \\
+ & \fivepps & FS-REV & \fivepps & FS-REV \\
+\midrule
+Ideal & 0.00 & 0.00 & 1.00 & 1.00 \\
+Phase-step error $\pm2$\,\% & 0.12--0.13 & 0.18 & 1.00 & 1.00 \\
+Phase-step error $\pm5$\,\% & 0.73--0.78 & 1.05--1.16 & 1.00 & 1.00 \\
+Phase-step error $-10$ / $+10$\,\% & 2.98 / 2.94 & 3.93 / 4.23 & 1.00 / 1.00 & 1.00 / 0.80 \\
+Noise 1\,\% & 2.18 & 2.44 & 1.00 & 1.00 \\
+Noise 2\,\% & 6.70 & 9.57 & 0.20 & 0.00 \\
+Quantisation 8 bit & 0.08 & 0.06 & 1.00 & 1.00 \\
+\midrule
+Evaluations per calibration & 1{,}280 & 1{,}024 & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\fivepps degraded less under every step error and every noise level, as the theory of the five-step formula predicts, and the two were equal under quantisation. The price is fixed: five samples instead of four. With 2\,\% noise neither method reliably reached the 95\,\% threshold, which sets a requirement on the detector rather than on the algorithm.
+
+\subsection{What the chip needed beyond the formula}
+The formula assumes perfect measurements and unbounded controls. On the chip several things went wrong, and each led to a rule in the control code (Figure~\ref{fig:flow}):
+\begin{itemize}
+\item \textbf{Bounds.} When the five-point window crossed the limits of $U$, it was shifted as a whole into the allowed range, keeping equal steps, and the result was wrapped back by one period.
+\item \textbf{Flat responses.} If the five readings were equal within numerical precision, the channel was left unchanged instead of fitting noise.
+\item \textbf{Noise and drift.} A candidate setting was accepted only if its measured intensity exceeded the mean of a freshly re-measured baseline and the last accepted value. Re-measuring the baseline guards against slow drift of the laser or the CCD.
+\item \textbf{Channel order.} Channels were visited in a new random order each round, so that crosstalk between neighbours did not bias the result in one direction.
+\end{itemize}
+Per channel this costs five samples plus two for the acceptance test, so a four-round calibration of 64 channels takes $1 + 64\times4\times(5+2) = 1793$ measurements. The ``five measurements per channel'' in early descriptions counted only the phase samples; the acceptance test is part of the real cost.
+
+\begin{figure}[!ht]
+\centering
+\begin{tikzpicture}[font=\small, >=Stealth, node distance=0.42cm,
+  b/.style={draw, rounded corners=2pt, align=center, fill=blue!6, inner sep=3pt, text width=3.3cm, minimum height=0.8cm},
+  d/.style={draw, diamond, aspect=2.6, align=center, fill=orange!10, inner sep=1pt, text width=2.0cm}]
+\node[b] (sel) {pick next channel $k$\\ (random order per round)};
+\node[b, below=of sel] (win) {five controls $u_0 + m\,\Delta u$,\\ $m=-2,\dots,2$, $\Delta u = u_{2\pi}/4$};
+\node[b, below=of win] (meas) {measure $I_1,\dots,I_5$ on CCD\\ (shift window if out of bounds)};
+\node[d, below=of meas] (flat) {flat?};
+\node[b, below=0.35cm of flat] (phi) {$\varphi$ from Eq.~(\ref{eq:sh});\\ $u^\ast = u_0 - \varphi/\omega$, wrap};
+\node[b, right=1.2cm of phi] (acc) {re-measure baseline, measure candidate};
+\node[d, above=of acc] (gain) {better than threshold?};
+\node[b, above=of gain] (keep) {accept $u^\ast$, else keep $u_0$};
+\draw[->] (sel) -- (win); \draw[->] (win) -- (meas); \draw[->] (meas) -- (flat);
+\draw[->] (flat) -- node[right,font=\scriptsize]{no} (phi);
+\draw[->] (flat.west) -- ++(-0.5,0) node[above,font=\scriptsize]{yes} |- (sel.west);
+\draw[->] (phi) -- (acc); \draw[->] (acc) -- (gain); \draw[->] (gain) -- (keep);
+\draw[->] (keep.north) |- (sel.east);
+\end{tikzpicture}
+\caption{\fivepps on hardware, per channel. Threshold = mean of the re-measured baseline and the last accepted intensity. Four rounds over all 64 channels; a round that lowers the intensity can be rolled back.}
+\label{fig:flow}
+\end{figure}
+
+\section{Experimental setup}
+The chip is a 64-channel silicon OPA with thermo-optic phase shifters (Figure~\ref{fig:setup}a), driven by a 256-channel voltage source over a serial link. Light from tunable lasers in the C-band passes through polarisation controllers into the chip. The far field is imaged by a microscope objective and two lenses onto a CCD, where the far-field angle maps to position (Figure~\ref{fig:setup}c). Steering along the array (phase) appears as horizontal position on the CCD and steering by wavelength as vertical position. The calibration objective is the CCD signal summed over a few columns around the target column, over all rows; a reading is taken 30\,ms after each voltage change. The software also supports an oscilloscope or a data-acquisition card as the detector. Table~\ref{tab:hw} lists the settings of the saved runs. I wrote the calibration and control code (MATLAB) and took part in building and aligning the optical path; the chip, the PCB and the packaging come from the lab.
+
+\begin{figure}[!ht]
+\centering
+\begin{subfigure}{0.36\linewidth}\centering\includegraphics[width=\linewidth]{figures/opa_chip.png}\caption{OPA chip on its carrier}\end{subfigure}\hspace{0.06\linewidth}
+\begin{subfigure}{0.33\linewidth}\centering\includegraphics[width=\linewidth]{figures/opa_bench.png}\caption{calibration bench}\end{subfigure}\\[4pt]
+\begin{subfigure}{0.72\linewidth}\centering\includegraphics[width=\linewidth]{figures/setup_calibration_path.png}\caption{calibration optical path}\end{subfigure}
+\caption{Hardware. Images from the team's competition proposal. (c) Four tunable lasers with polarisation controllers feed the chip on its PCB; a multi-channel voltage source sets the heaters; the far field is relayed by a microscope objective (MO) and two lenses to a CCD read by the control computer.}
+\label{fig:setup}
+\end{figure}
+
+\begin{table}[!ht]
+\centering\small
+\caption{Hardware calibration settings used for the saved runs.}
+\label{tab:hw}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Item & Setting \\
+\midrule
+Channels & 64 \\
+Control variable & $U = V^2 \in [0, 16]$\,V$^2$; one $2\pi$ period $u_{2\pi} = 6.84$\,V$^2$ \\
+\fivepps & 4 rounds, step $u_{2\pi}/4$, acceptance test, round rollback, random channel order (seed 42) \\
+mREV baseline & 4 rounds, 7/8/10/12 grid points per refinement, golden-ratio shrink of the interval \\
+Detector & CCD, $320\times256$ pixels, 30\,ms settling time per reading; field of view taken as $11^\circ/256$\,px \\
+Objective & CCD signal summed over columns near the target column (all rows) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Results}
+
+\subsection{One target, two methods}
+The team saved one pair of runs on the same target (pixel (160,\,175), 1561.781\,nm) with \fivepps and with mREV. Figure~\ref{fig:single} shows every measurement of both runs and Table~\ref{tab:single} the numbers.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/single_point.png}
+\caption{Saved hardware runs on the same target. (a) Every measurement (faint) and the intensity at the end of each round (markers) against the cumulative number of measurements, log scale. (b) Measurements per round: \fivepps spends 448 per round; mREV's grid refinement makes each round more expensive than the last. Re-plotted for this report from the saved result files.}
+\label{fig:single}
+\end{figure}
+
+\begin{table}[!ht]
+\centering\small
+\caption{Single-target hardware comparison (one saved run per method).}
+\label{tab:single}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & \fivepps & mREV & Ratio \\
+\midrule
+Measurements & 1{,}793 & 76{,}159 & 42.5$\times$ \\
+Calibration time & 302.7\,s & 6{,}070.1\,s & 20.1$\times$ \\
+Rounds & 4 & 4 & -- \\
+Initial integrated signal & 386{,}072 & 377{,}274 & -- \\
+Final integrated signal & 630{,}654 & 640{,}031 & 98.5\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\fivepps reached 98.5\,\% of mREV's final integrated signal with 42.5 times fewer measurements and 20 times less time. Time improved less than the measurement count because each \fivepps measurement took longer on average (0.17\,s against 0.08\,s); the saved files do not record why. How should the remaining 1.5\,\% be judged? mREV spent its last round, 48{,}448 measurements or 64\,\% of its total, to raise the signal by 0.34\,\%. At the end of its second round (9{,}088 measurements) it was still below the final \fivepps value; it passed it during the third round, somewhere between 9{,}088 and 27{,}711 measurements. So at equal quality mREV needed between 5 and 15 times the \fivepps budget, and most of the 42$\times$ figure comes from mREV's expensive final refinement. Both numbers are worth keeping, with their definitions.
+
+\subsection{Many targets and wavelengths}
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=\linewidth]{figures/multipoint.png}
+\caption{All saved \fivepps runs. (a) Spot FWHM along the array (phase steering) and along the wavelength axis, from the best image of each run. (b) Offset of the brightest pixel from the target; along the array it is 0 or $-1$\,px, along the wavelength axis up to $-7$\,px. (c) The wavelength-axis offset against wavelength. (d, e) Best images of each target stitched into the smiley and ZJU patterns. Statistics recomputed for this report.}
+\label{fig:multi}
+\end{figure}
+
+The team calibrated two patterns, a smiley face (26 runs, 24 targets) and the letters ZJU (28 targets), plus the comparison target: 55 \fivepps runs on 52 distinct (position, wavelength) targets between 1530.8 and 1565.6\,nm (Figure~\ref{fig:multi}). Every run completed with exactly 1793 measurements, in 311\,s on average. The mean spot FWHM was 4.29\,px along the array and 4.65\,px along the wavelength axis, or 0.184$^\circ$ and 0.200$^\circ$ with the fixed conversion of $11^\circ$ per 256 pixels. The width along the array was tightly distributed; the width along the wavelength axis was bimodal (around 2.5 and 6.5\,px) in both patterns, so its mean is not a typical value. I have not traced the cause.
+
+The pointing offset was the more informative result. Along the array the brightest pixel was at most 2\,px from the target and usually 0 or 1\,px. Along the wavelength axis it was on average 3.5\,px below the target and never above it, with no trend against wavelength; the mean two-dimensional offset was 3.6\,px, about $0.15^\circ$. The reason is in the objective, not in the optics: the CCD signal is summed over all rows near the target column, so the closed loop maximises the beam's intensity in the right \emph{column} and knows nothing about the row. The row is set open-loop by choosing the wavelength from a wavelength-to-row lookup, so a constant offset points to that lookup (or to the angle mapping of the camera) and not to the phase calibration. I would not have seen this without looking at the two axes separately.
+
+\section{Analysis and discussion}
+
+\subsection{Choosing a method by its structure}
+The main idea was to look at what the measurement physically is before choosing an optimiser. The single-channel response has three unknowns and a known functional form, so a search over a grid throws information away. Recognising it as a phase-shifting problem gave a method with a fixed, known cost per channel, and the literature of interferometry supplied the reason to prefer five steps over four.
+
+\subsection{How to state a speed-up}
+\label{sec:speedup}
+Early team documents described the hardware result as ``about 5000 fewer rounds'' and ``two orders of magnitude''. Both are wrong descriptions: the two saved runs used the same four rounds, and the measured ratio is 42.5 in measurements and 20.1 in time, for one pair of runs that started from different initial states. When I later checked the claims against the saved files, I separated three quantities that had been mixed up: measurements, channel updates and rounds. The fair comparison is cost to reach a common quality; with round-level data that gives 5--15$\times$. A single pair of runs supports ``faster on this target'' and not a general factor.
+
+\subsection{Simulation shortcuts}
+The simulation decides whether to roll back a round by querying the true, noise-free intensity, and that query is not counted as an evaluation. Both \fivepps and FS-REV get the same advantage, so their comparison is fair, but the simulated evaluation counts are lower than a real loop would need. On hardware the acceptance test costs two extra measurements per channel, which is why 1280 simulated evaluations become 1793 on the chip.
+
+\subsection{Metrics need their own checking}
+An internal review of the evaluation code in May found that the width estimate used a threshold scan that failed when the half maximum fell between pixels, that the peak finder returned the last of several maxima, and that the recorded ``beam position'' was only the wavelength coordinate. These were fixed before the statistics in Figure~\ref{fig:multi} were computed. Side-lobe ratios are reported only from simulation, because the CCD images are not a calibrated far-field angular spectrum.
+
+\section{Limitations and next steps}
+\begin{itemize}
+\item \textbf{One hardware pair.} The \fivepps--mREV comparison is one run each, from different initial states. Repeated runs from the same initial controls, with a common stopping threshold, would turn it into a statistical result.
+\item \textbf{FS-REV on hardware.} The four-step baseline was compared only in simulation.
+\item \textbf{Angle calibration.} The degree values use a fixed $11^\circ/256$\,px conversion; the camera's angular mapping was not calibrated independently.
+\item \textbf{Closed loop along both axes.} Including the target row in the objective, or calibrating the wavelength-to-row lookup, should remove the 3.5\,px offset.
+\item \textbf{System claims.} Data-link experiments and eye diagrams in the team's proposal are outside this report. The 40\,Gbit/s figure quoted there comes from another group's 2025 publication (Jiao et al., \emph{APL Photonics}, as cited in the proposal), not from our measurements.
+\end{itemize}
+
+\section{Conclusion}
+Treating each OPA channel as a phase-shifting interferometer turned calibration from a search into a closed-form estimate with a fixed cost. On a 64-channel silicon chip the five-step method calibrated 52 targets across 35\,nm of wavelength with 1793 measurements each, and in one saved comparison needed 42 times fewer measurements and 20 times less time than a modified REV search for 98.5\,\% of its final signal. Simulation showed why five steps rather than four: lower sensitivity to step-size error and noise, at 25\,\% more samples. The most useful lessons were about evaluation. A speed-up means little until its unit is defined and both methods are compared at equal quality, and the pointing offset made sense only once I asked which axis the closed loop actually controls.
+
+\begin{thebibliography}{10}\small
+\setlength{\itemsep}{1pt}
+\bibitem{sun2013} J. Sun, E. Timurdogan, A. Yaacobi, E. S. Hosseini and M. R. Watts, ``Large-scale nanophotonic phased array,'' \emph{Nature}, vol. 493, pp. 195--199, 2013.
+\bibitem{heck2017} M. J. R. Heck, ``Highly integrated optical phased arrays: photonic integrated circuits for optical beam shaping and beam steering,'' \emph{Nanophotonics}, vol. 6, no. 1, pp. 93--107, 2017.
+\bibitem{poulton2019} C. V. Poulton et al., ``Long-range LiDAR and free-space data communication with high-performance optical phased arrays,'' \emph{IEEE J. Sel. Top. Quantum Electron.}, vol. 25, no. 5, 7700108, 2019.
+\bibitem{mano1982} S. Mano and T. Katagi, ``A method for measuring amplitude and phase of each radiating element of a phased array antenna,'' \emph{Electron. Commun. Jpn. (Part I)}, vol. 65, no. 5, pp. 58--64, 1982.
+\bibitem{wang2024fsrev} Z. Wang, J. Xu, L. Jin, K. Qiu, Y. Liu, J. Liao, Y. Sun and H. Xu, ``Precise beam control in optical phased arrays using the four steps rotating element electric field vector method,'' \emph{Opt. Express}, vol. 32, no. 26, pp. 45464--45476, 2024.
+\bibitem{schwider1983} J. Schwider, R. Burow, K.-E. Elssner, J. Grzanna, R. Spolaczyk and K. Merkel, ``Digital wave-front measuring interferometry: some systematic error sources,'' \emph{Appl. Opt.}, vol. 22, no. 21, pp. 3421--3432, 1983.
+\bibitem{hariharan1987} P. Hariharan, B. F. Oreb and T. Eiju, ``Digital phase-shifting interferometry: a simple error-compensating phase calculation algorithm,'' \emph{Appl. Opt.}, vol. 26, no. 13, pp. 2504--2506, 1987.\end{thebibliography}
+
+\appendix
+\section{Role, team and evidence status}
+\textbf{Team and role.} OPA-Airlink was a team project of three undergraduates in the creative track of the 14th National College Student Optoelectronic Design Competition, supervised by faculty and a doctoral student; it won a Second Prize in the East China region. My functional role was algorithm and control developer: I proposed adapting five-step phase shifting to the calibration problem, implemented the simulation framework and the hardware control code, and took part in assembling the optical path. The chip design, fabrication and packaging, the lab platform, and the communication-link experiments were not my work. A Chinese invention patent application on the fast calibration method lists me as a co-inventor; its status is pending.
+
+\textbf{Evidence status.}
+\begin{itemize}
+\item Recomputed for this report from saved files (24 October 2026): the single-target comparison (42.48$\times$, 20.05$\times$, 98.53\,\%, round-level costs), the 55-run statistics (52 targets, mean spot widths 4.29/4.65\,px, offsets) and Figures~\ref{fig:single} and \ref{fig:multi}, from the recorded traces. They agree with the evidence audit of 22 October 2026.
+\item From saved simulation outputs: Tables~\ref{tab:sim} and \ref{tab:robust} and Figure~\ref{fig:sim}; the simulations were not re-run.
+\item From the team's proposal: Figure~\ref{fig:setup}.
+\item Not supported as our results and not to be quoted: ``5000 fewer rounds'', ``two orders of magnitude'', 40\,Gbit/s, any field-test distance, publication or granted-patent status.
+\end{itemize}
+
+\section{Code map}
+\begin{table}[!ht]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Path & Content \\
+\midrule
+\code{algo/simulation/run5pps.m}, \code{runFsrev.m}, \code{runMrev*.m}, \dots & simulated calibrators with a common interface \\
+\code{algo/simulation/main\_compare\_*.m} & multi-method comparison, beam steering, \fivepps vs FS-REV robustness \\
+\code{algo/hardware\_code/exp\_run\_calibration.m} & hardware entry point: state, schedule, measurement callback, runner \\
+\code{algo/hardware\_code/exp\_run\_5pps.m}, \code{exp\_apply\_legacy\_channel\_acceptance.m} & five-step calibration and the acceptance test \\
+\code{algo/hardware\_code/exp\_make\_measure\_fn.m}, \code{ZJY\_256VSRC\_WRITE.m} & CCD objective; $U\to V$ conversion and voltage-source driver \\
+\code{algo/hardware\_code/func\_extract\_FWHM.m}, \code{func\_locate\_peak.m} & spot width and peak position \\
+\code{algo/data/} & saved runs: single-target pair, smiley and ZJU patterns, stitched images \\
+\code{report/} & this report, its figures and the figure script \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\end{document}
